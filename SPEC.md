@@ -91,7 +91,7 @@ The header is a UTF-8-encoded canonical JSON object with the following fields:
   "issued_at": "<ISO-8601 UTC timestamp with Z suffix>",
   "source": {
     "name": "<free-form server name, e.g. \"Wakingdream\">",
-    "core": "<AzerothCore | TrinityCore | cMaNGOS | Other>",
+    "core": "<AzerothCore | TrinityCore | cMaNGOS | CypherCore | Other>",
     "core_version": "<free-form version, e.g. \"master@2026-07-01\">",
     "expansion": "<vanilla | tbc | wotlk | cata | ...>",
     "pubkey": "<Ed25519 public key, base64 (32 bytes → 44 chars)>",
@@ -207,9 +207,17 @@ target expansion levels are incompatible (e.g., DK class ID 6 into vanilla).
 
 ### 6.2 talents
 
-Array of `{ "spell_id": <int>, "current_rank": <int>, "spec": <0|1> }`. Server
-determines active-spec via a separate `active_spec: <0|1>` sibling field on
-the payload root.
+Array of `{ "spell_id": <int>, "spec": <0|1> }`. Server determines active-spec
+via a separate `active_spec: <0|1>` sibling field on the payload root.
+
+Note on ranks: in 3.3.5a, each rank of a talent has a distinct spell ID
+(e.g. Improved Nature's Grasp rank 1 = 16836, rank 2 = 16972, etc.). The
+rank is therefore implicit in `spell_id`. An optional `"current_rank": <int>`
+MAY be included for readability but MUST be ignored by importers that
+already resolve ranks from spell IDs.
+
+If a talent is learned in **both** specs, emit two entries (one per spec)
+with the same `spell_id`.
 
 ### 6.3 spells
 
@@ -311,10 +319,14 @@ An implementation is **WCPX-1.0 compliant** if it:
 - Verifies signatures per §5.2
 - Enforces file-ID replay protection per §7.3
 - Handles the reconciliation rules in §7.4
+- Successfully decrypts a `.wcpx` file produced by the Python reference
+  implementation at `refimpl/`, and vice versa (interop check)
 
 Implementations MAY export a superset of §6 fields (e.g., server-custom
 data) provided that unknown top-level keys are silently ignored by
 compliant importers.
+
+Emulator-specific porting notes are in `PORTING.md`.
 
 ## 10. Versioning
 
@@ -328,8 +340,192 @@ The Wakingdream project maintains a reference AzerothCore module at:
 
   https://github.com/wakingdreamwow/mod-character-portability
 
-Contributions for TrinityCore, cMaNGOS, and other emulators are welcome.
+A Python reference codec at `refimpl/` in the spec repo serves as an
+interoperability check for other implementations.
 
-## 12. Change Log
+Contributions for TrinityCore, cMaNGOS, and other emulators are welcome —
+see `PORTING.md` for the porting roadmap.
+
+## 12. Integration API (OPTIONAL)
+
+WCPX-1.0 defines an optional HTTP interface that implementations MAY expose
+so that frontend CMSes (FusionCMS, NyzulCMS, Ac-Web, TrinityCore-WebCMS,
+custom PHP, etc.) can trigger exports and imports over a stable contract.
+
+Implementations MAY choose not to expose HTTP at all, and instead offer
+only in-game GM commands + a documented library interface. However,
+implementations that DO expose an HTTP interface for CMS integration
+SHOULD conform to this contract so that portable CMS modules can work
+against them.
+
+### 12.1 Transport
+
+- Bind to loopback (`127.0.0.1`) or the private network only. **Never expose
+  this API to the public internet.** The CMS runs on the same host or an
+  adjacent host on a trusted network.
+- HTTPS is optional on loopback; recommended on any non-loopback bind.
+- Port is configurable; the reference AC implementation defaults to `7879`
+  (adjacent to the AC SOAP port 7878, easy to remember).
+
+### 12.2 Authentication
+
+All requests MUST carry a shared-secret bearer token:
+
+```
+Authorization: Bearer <token>
+```
+
+The token is set in the mod configuration and shared with the CMS through
+whatever mechanism the operator chooses (env var, config file, etc.).
+Requests missing or with an incorrect token MUST return `401 Unauthorized`.
+
+Failed auth attempts SHOULD be rate-limited to disincentivize token brute
+force.
+
+### 12.3 URL layout
+
+All endpoints live under the `/wcpx/v1/` prefix. Future major versions
+of the API will use `/wcpx/v2/` etc. so that a CMS can support multiple
+versions in parallel.
+
+### 12.4 Endpoint: GET /wcpx/v1/status
+
+Health check. Returns implementation metadata.
+
+**Response 200:**
+
+```json
+{
+  "wcpx": "1.0",
+  "server_name": "Wakingdream",
+  "server_core": "AzerothCore",
+  "core_version": "master@2026-07-01",
+  "pubkey": "<base64 Ed25519 pubkey>",
+  "features": {
+    "export": true,
+    "import": true,
+    "trust_modes": ["whitelist", "tofu"]
+  }
+}
+```
+
+### 12.5 Endpoint: POST /wcpx/v1/export
+
+Produce a `.wcpx` file for the given character.
+
+**Request body (JSON):**
+
+```json
+{
+  "character_id": 12345,
+  "passphrase": "correct horse battery staple",
+  "bypass_quota": false
+}
+```
+
+- `character_id` (int, required): character to export. Must belong to an
+  account owned by the calling CMS user (CMS enforces this before calling).
+- `passphrase` (string, required): used to derive the AES key.
+- `bypass_quota` (bool, optional): if true, skips the free-per-month rate
+  limit. Reserved for admin/paid contexts.
+
+**Response 200:** the binary `.wcpx` file.
+
+```
+Content-Type: application/x.wcpx
+Content-Disposition: attachment; filename="grumshag-<file_id>.wcpx"
+```
+
+Body: the raw `.wcpx` bytes per §4.
+
+**Response 402 Payment Required:** quota exceeded and `bypass_quota` false.
+Body: `{"error": "quota_exceeded", "next_free": "<ISO-8601>"}`
+
+**Response 404:** character not found.
+
+**Response 500:** internal error. Body: `{"error": "<message>"}`.
+
+### 12.6 Endpoint: POST /wcpx/v1/import
+
+Import a `.wcpx` file into an account on this server as a new character.
+
+**Request:** `multipart/form-data`
+
+- `file` (file, required): the `.wcpx` file bytes.
+- `passphrase` (string, required): decryption passphrase.
+- `target_account_id` (int, required): account to create the character in.
+  CMS enforces that the caller owns this account before calling.
+- `paid_token` (string, optional): payment token issued by the CMS's
+  payment integration (Stripe, PayPal, etc.). Required unless
+  `Import.RequireTokenId` is disabled in the mod config.
+
+**Response 200:**
+
+```json
+{
+  "ok": true,
+  "new_character_id": 5301234,
+  "character_name": "Grumshag",
+  "warnings": [
+    "dropped 3 spells not in this server's spell DB",
+    "level clamped from 85 to 80"
+  ]
+}
+```
+
+**Response 400:** malformed file, bad signature, wrong passphrase, or
+untrusted source. Body: `{"error": "<message>"}`.
+
+**Response 402:** paid_token missing or invalid.
+
+**Response 409 Conflict:** file already imported on this server (replay).
+
+### 12.7 Endpoint: GET /wcpx/v1/trust/pending (admin)
+
+List pending TOFU pubkeys awaiting admin approval. Requires the token to
+be flagged as admin-capable in the mod configuration.
+
+**Response 200:**
+
+```json
+{
+  "pending": [
+    {
+      "pubkey": "<base64>",
+      "source_name": "SomeOtherServer",
+      "source_core": "TrinityCore",
+      "source_contact": "https://someserver.example",
+      "first_seen": "2026-07-13T22:14:00Z",
+      "seen_count": 4
+    }
+  ]
+}
+```
+
+### 12.8 Endpoint: POST /wcpx/v1/trust/approve (admin)
+
+Approve a pending TOFU pubkey. Adds it to the runtime whitelist and
+returns a config-update instruction (persistence is admin-managed).
+
+**Request body (JSON):** `{"pubkey": "<base64>"}`
+
+**Response 200:** `{"ok": true, "persist_hint": "add this pubkey to CharacterPortability.Trust.Whitelist"}`
+
+### 12.9 Rate limits and errors
+
+- All endpoints SHOULD rate-limit per-source-IP and per-token.
+- Errors follow the format `{"error": "<machine-readable-code>", "message": "<human-readable>"}`.
+- Error codes are stable identifiers CMSes can localize.
+
+### 12.10 Reference CMS integration
+
+The Wakingdream FCMS integration is intended to serve as a reference for
+how to wire a CMS to a WCPX-compliant server. Once published, the source
+of the FCMS module will be linked from this document.
+
+## 13. Change Log
 
 - 1.0.0 (Draft, 2026-07-14) — Initial specification.
+  - 2026-07-14 (edits): added §12 Integration API (OPTIONAL); made talent
+    `current_rank` optional per porting feedback; extended source.core
+    enumeration to include CypherCore.
