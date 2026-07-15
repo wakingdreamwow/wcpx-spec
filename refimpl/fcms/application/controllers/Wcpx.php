@@ -6,13 +6,13 @@ use App\Config\Services;
 /**
  * WCPX module controller.
  *
- * Import flow (preview-first):
- *   GET  /wcpx/import                   upload form
- *   POST /wcpx/import/upload            calls /preview → stores intent → redirects
- *   GET  /wcpx/import/preview/<token>   shows preview + Confirm button
- *   POST /wcpx/import/confirm/<token>   creates Stripe session, redirects to Stripe
- *   GET  /wcpx/import/finalize          Stripe redirect target — triggers import
- *   POST /wcpx/webhook                  Stripe webhook
+ * Import flow (preview-first, PayPal Payments V1):
+ *   GET  /wcpx/import              upload form
+ *   POST /wcpx/upload              calls /preview -> stores intent -> redirects
+ *   GET  /wcpx/preview/<token>     shows preview + Confirm button
+ *   POST /wcpx/confirm/<token>     creates PayPal payment, redirects to PayPal
+ *   GET  /wcpx/finalize            PayPal return URL - executes payment + runs import
+ *   GET  /wcpx/cancel/<token>      PayPal cancel URL - back to preview
  */
 class Wcpx extends MX_Controller
 {
@@ -26,7 +26,7 @@ class Wcpx extends MX_Controller
         parent::__construct();
         $this->config->load('wcpx', true);
         $this->load->library('wcpx_client');
-        $this->load->library('wcpx_stripe');
+        $this->load->library('wcpx_paypal');
         $this->load->model('wcpx_model');
         $this->load->helper('url');
     }
@@ -41,8 +41,30 @@ class Wcpx extends MX_Controller
     {
         requirePermission('view');
         $this->template->setTitle('WCPX Export');
+
+        // Flatten FCMS realm-grouped character list into a simple list the
+        // Smarty template can iterate. Skip realms with no characters.
+        $flat = [];
+        $raw = $this->user->getCharacters($this->user->getId());
+        if (is_array($raw)) {
+            foreach ($raw as $realm) {
+                if (empty($realm['characters']) || !is_array($realm['characters'])) continue;
+                foreach ($realm['characters'] as $c) {
+                    $flat[] = [
+                        'guid'       => (int) $c['guid'],
+                        'name'       => $c['name'] ?? '',
+                        'level'      => (int) ($c['level'] ?? 0),
+                        'class_name' => $this->classes[(int) ($c['class'] ?? 0)] ?? '',
+                        'race_name'  => $this->races[(int) ($c['race'] ?? 0)] ?? '',
+                        'realm_id'   => (int) $realm['realmId'],
+                        'realm_name' => $realm['realmName'] ?? '',
+                    ];
+                }
+            }
+        }
+
         $data = [
-            'characters'      => $this->user->getCharacters(),
+            'characters'      => $flat,
             'url_submit'      => site_url('wcpx/do_export'),
             'extra_price_eur' => (int) $this->config->item('wcpx_extra_export_price_eur', 'wcpx'),
             'error'           => Services::session()->getFlashdata('error'),
@@ -183,34 +205,92 @@ class Wcpx extends MX_Controller
             redirect(base_url('wcpx/import')); return;
         }
         $priceEur = (int) $this->config->item('wcpx_import_price_eur', 'wcpx');
-        $url = $this->wcpx_stripe->create_import_checkout(
-            $token, $priceEur,
-            site_url('wcpx/finalize'),
-            site_url('wcpx/import/preview/' . $token));
-        if (!$url) {
-            Services::session()->setFlashdata('error', 'Payment provider unavailable.');
+
+        // PayPal appends ?paymentId=&PayerID=&token= to the return URL.
+        // We embed our intent token in the return path so /finalize can
+        // recover it without leaning on a PayPal query round-trip.
+        $res = $this->wcpx_paypal->create_import_payment(
+            $token,
+            $priceEur,
+            site_url('wcpx/finalize/' . $token),
+            site_url('wcpx/cancel/' . $token)
+        );
+        if (empty($res['ok'])) {
+            $err = $res['error'] ?? 'Payment provider unavailable.';
+            Services::session()->setFlashdata('error', $err);
             redirect(base_url('wcpx/preview/' . $token)); return;
         }
-        redirect($url);
+        // Stash the paypal payment_id so we can cross-check on return.
+        $this->wcpx_model->mark_pending($token, (string) $res['payment_id']);
+        redirect($res['approval_url']);
     }
 
-    public function finalize()
+    public function cancel($token = null)
     {
         requirePermission('view');
-        $token = (string) $this->input->get('intent');
+        Services::session()->setFlashdata('error', 'Payment cancelled.');
+        redirect(base_url('wcpx/preview/' . $token));
+    }
+
+    public function finalize($token = null)
+    {
+        requirePermission('view');
+        $token = (string) $token;
         $intent = $this->wcpx_model->get_intent($token);
         if (!$intent || (int)$intent['account_id'] !== $this->user->getId()) { show_404(); return; }
 
-        if ($intent['status'] === 'previewed') {
-            $out = $this->template->loadPage('waiting.tpl', ['token' => $token]);
+        // Idempotency: if we already ran the import, just show success.
+        if ($intent['status'] === 'imported') {
+            $summary = json_decode($intent['preview_json'], true) ?: [];
+            $out = $this->template->loadPage('success.tpl', [
+                'char'          => $summary['character'] ?? [],
+                'character_id'  => (int) ($intent['new_character_id'] ?? 0),
+                'url_character' => site_url('character/' . (int) ($intent['new_character_id'] ?? 0)),
+                'url_import'    => site_url('wcpx/import'),
+            ]);
             $this->template->view($out); return;
         }
-        if ($intent['status'] !== 'paid') {
+
+        // Expected states here: 'pending' (redirected from confirm, PayPal
+        // hasn't returned yet - shouldn't happen since PayPal is redirecting
+        // back to us now) or 'paid' (retry after execute already ran).
+        if ($intent['status'] !== 'pending' && $intent['status'] !== 'paid') {
             $out = $this->template->loadPage('failed.tpl', [
                 'error' => $intent['last_error'] ?? 'Payment not confirmed.',
                 'url_import' => site_url('wcpx/import'),
             ]);
             $this->template->view($out); return;
+        }
+
+        // If still pending, execute the PayPal payment now (server-to-server).
+        if ($intent['status'] === 'pending') {
+            $paymentId = (string) ($this->input->get('paymentId') ?? '');
+            $payerId   = (string) ($this->input->get('PayerID')   ?? '');
+            // Cross-check: PayPal's paymentId must match what we stored in confirm().
+            if ($paymentId === '' || $paymentId !== (string) $intent['stripe_session_id']) {
+                $this->wcpx_model->mark_failed($token, 'paypal paymentId mismatch');
+                $out = $this->template->loadPage('failed.tpl', [
+                    'error' => 'Payment reference mismatch. Please try again.',
+                    'url_import' => site_url('wcpx/import'),
+                ]);
+                $this->template->view($out); return;
+            }
+            $exec = $this->wcpx_paypal->execute_payment($paymentId, $payerId);
+            if (empty($exec['ok'])) {
+                $this->wcpx_model->mark_failed($token, $exec['error'] ?? 'paypal execute failed');
+                $this->wcpx_model->log_event($this->user->getId(), 'paypal', 'fail',
+                    ['payment_id' => $paymentId, 'error' => $exec['error'] ?? '']);
+                $out = $this->template->loadPage('failed.tpl', [
+                    'error' => 'PayPal did not confirm the payment: ' . ($exec['error'] ?? 'unknown'),
+                    'url_import' => site_url('wcpx/import'),
+                ]);
+                $this->template->view($out); return;
+            }
+            $this->wcpx_model->mark_paid($token, $paymentId);
+            $this->wcpx_model->log_event($this->user->getId(), 'paypal', 'ok',
+                ['payment_id' => $paymentId, 'sale_id' => $exec['sale_id'] ?? '']);
+            // Reload the intent so the status reflects 'paid'.
+            $intent = $this->wcpx_model->get_intent($token);
         }
 
         $passphrase = $this->wcpx_model->decrypt_passphrase($intent);
@@ -252,21 +332,4 @@ class Wcpx extends MX_Controller
         $this->template->view($out);
     }
 
-    // ------------------------------------------------------------------
-    public function webhook()
-    {
-        $rawBody = file_get_contents('php://input');
-        $sig     = $_SERVER['HTTP_STRIPE_SIGNATURE'] ?? '';
-        $event   = $this->wcpx_stripe->verify_webhook($rawBody, $sig);
-        if (!$event) { $this->output->set_status_header(400)->set_output('bad signature'); return; }
-        if (($event['type'] ?? '') === 'checkout.session.completed') {
-            $sess = $event['data']['object'] ?? [];
-            $token = $sess['metadata']['intent'] ?? $sess['client_reference_id'] ?? null;
-            if ($token) {
-                $this->wcpx_model->mark_paid($token, $sess['id'] ?? '');
-                $this->wcpx_model->log_event(0, 'stripe', 'ok', ['session' => $sess['id'] ?? '']);
-            }
-        }
-        $this->output->set_status_header(200)->set_output('ok');
-    }
 }

@@ -85,11 +85,21 @@ class Wcpx_model extends CI_Model
         return $this->_decrypt($intentRow['passphrase_encrypted']);
     }
 
-    public function mark_paid($token, $stripeSessionId)
+    public function mark_pending($token, $paymentId)
+    {
+        // Provider-agnostic column name is stripe_session_id (legacy). For
+        // PayPal this holds the PAY-… paymentId.
+        $this->db->table('wcpx_payment_intents')->where('intent_token', $token)->update([
+            'status'            => 'pending',
+            'stripe_session_id' => $paymentId,
+        ]);
+    }
+
+    public function mark_paid($token, $paymentId)
     {
         $this->db->table('wcpx_payment_intents')->where('intent_token', $token)->update([
             'status'            => 'paid',
-            'stripe_session_id' => $stripeSessionId,
+            'stripe_session_id' => $paymentId,
             'paid_at'           => date('Y-m-d H:i:s'),
         ]);
     }

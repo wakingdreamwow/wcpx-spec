@@ -4,8 +4,9 @@
 | -------------------------------------------------------------------------
 | WCPX module configuration
 | -------------------------------------------------------------------------
-| Do NOT commit real Stripe secrets. Use environment variables for anything
-| sensitive (see below) and only stash real values in your local overrides.
+| Payment: reuses the PayPal credentials configured in
+| application/modules/donate/config/paypal.php (paypal_userid,
+| paypal_secretpass, paypal_mode). No separate credentials here.
 */
 
 // -- Worldserver mod endpoint (loopback in production) -------------------
@@ -16,12 +17,6 @@ $config['wcpx_mod_timeout_sec']  = 30;
 // -- Pricing (EUR) --------------------------------------------------------
 $config['wcpx_import_price_eur'] = 25;
 $config['wcpx_extra_export_price_eur'] = 5;   // beyond the free monthly export
-
-// -- Stripe --------------------------------------------------------------
-$config['wcpx_stripe_public']    = getenv('STRIPE_PUBLIC') ?: '';
-$config['wcpx_stripe_secret']    = getenv('STRIPE_SECRET') ?: '';
-$config['wcpx_stripe_webhook_secret'] = getenv('STRIPE_WEBHOOK_SECRET') ?: '';
-$config['wcpx_stripe_mode']      = getenv('STRIPE_MODE') ?: 'test';   // 'test' | 'live'
 
 // -- Access ----------------------------------------------------------------
 // FCMS user role IDs that can access the admin pending-pubkey panel.
