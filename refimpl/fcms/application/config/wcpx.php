@@ -18,6 +18,11 @@ $config['wcpx_mod_timeout_sec']  = 30;
 $config['wcpx_import_price_eur'] = 25;
 $config['wcpx_extra_export_price_eur'] = 5;   // beyond the free monthly export
 
+// -- Display realm --------------------------------------------------------
+// FCMS realm id that we link to when showing the "View character profile"
+// link on the import success page. Change if your site has multiple realms.
+$config['wcpx_display_realm_id'] = (int) (getenv('WCPX_DISPLAY_REALM_ID') ?: 2);
+
 // -- Access ----------------------------------------------------------------
 // FCMS user role IDs that can access the admin pending-pubkey panel.
 $config['wcpx_admin_role_ids']   = [1];   // 1 = super-admin in stock FCMS

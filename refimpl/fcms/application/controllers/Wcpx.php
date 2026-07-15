@@ -245,7 +245,7 @@ class Wcpx extends MX_Controller
             $out = $this->template->loadPage('success.tpl', [
                 'char'          => $summary['character'] ?? [],
                 'character_id'  => (int) ($intent['new_character_id'] ?? 0),
-                'url_character' => site_url('character/' . (int) ($intent['new_character_id'] ?? 0)),
+                'url_character' => site_url('character/' . (int) $this->config->item('wcpx_display_realm_id', 'wcpx') . '/' . (int) ($intent['new_character_id'] ?? 0)),
                 'url_import'    => site_url('wcpx/import'),
             ]);
             $this->template->view($out); return;
@@ -326,7 +326,7 @@ class Wcpx extends MX_Controller
         $out = $this->template->loadPage('success.tpl', [
             'char'          => $summary['character'] ?? [],
             'character_id'  => $newCharId,
-            'url_character' => site_url('character/' . $newCharId),
+            'url_character' => site_url('character/' . (int) $this->config->item('wcpx_display_realm_id', 'wcpx') . '/' . $newCharId),
             'url_import'    => site_url('wcpx/import'),
         ]);
         $this->template->view($out);
