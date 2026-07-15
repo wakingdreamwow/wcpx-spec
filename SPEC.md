@@ -246,6 +246,30 @@ etc.
 
 Array of title IDs (integer, matching CharTitles.dbc).
 
+### 6.8 equipment (OPTIONAL)
+
+Array of `{ "slot": <int>, "item_id": <int> }` for the character's equipped
+gear at export time. Slot indices follow WoW 3.3.5a's equipment enum
+(0 = head, 1 = neck, ..., 18 = ranged).
+
+**Explicit scope:**
+- Only currently-equipped items are portable (slots 0 through 18).
+- Bags, bank, void storage, mailed items, and inventory are OUT OF SCOPE.
+- **Enchants, gems, random suffixes, random property IDs, socket colors,
+  and current durability are NOT included.** The imported character
+  arrives wearing base-stat items only.
+
+Rationale: this gives the imported character a recognizable look and
+level-appropriate stat baseline without the multiplicative economic
+impact that enchants/gems would carry. The target server can disable
+acceptance entirely (per config) if it wants a strictly-nude arrival.
+
+Importers MUST silently drop entries where the target server does not
+have the referenced item template. Importers MAY reject an entire
+import if they enforce a strict no-equipment policy.
+
+The field is OPTIONAL. Files without it remain fully valid WCPX-1.0.
+
 ## 7. Trust and Import Semantics
 
 ### 7.1 Signature verification (MUST)
@@ -408,6 +432,55 @@ Health check. Returns implementation metadata.
   }
 }
 ```
+
+### 12.5a Endpoint: POST /wcpx/v1/preview
+
+Decrypt and inspect a `.wcpx` file WITHOUT creating a character or
+consuming the replay ledger. Used by CMS frontends to show a
+"here's what will be imported" summary before charging the player.
+
+**Request:** `multipart/form-data`
+
+- `file` (file, required): the `.wcpx` file bytes.
+- `passphrase` (string, required): decryption passphrase.
+
+**Response 200:**
+
+```json
+{
+  "ok": true,
+  "file_id": "<uuid>",
+  "issued_at": "<ISO-8601>",
+  "source_name": "Wakingdream",
+  "source_core": "AzerothCore",
+  "source_pubkey": "<base64>",
+  "source_trusted": true,
+  "already_imported": false,
+  "character": {
+    "name": "Grumshag",
+    "race": 2, "class": 1, "gender": 0, "level": 80,
+    "faction": "horde"
+  },
+  "counts": {
+    "spells": 222, "achievements": 17, "talents": 25,
+    "reputation": 105, "skills": 14, "titles": 0
+  },
+  "equipment": [
+    { "slot": 0, "item_id": 40672, "item_name": "Sanctified Ymirjar Lord's Helmet" },
+    ...
+  ],
+  "warnings": [
+    "Exported level 85 exceeds this server's cap of 80; character will be clamped."
+  ]
+}
+```
+
+**Response 400:** wrong passphrase, malformed file, or bad signature.
+
+Preview does NOT enforce the trust list or replay ledger fatally —
+instead it surfaces those as fields (`source_trusted`, `already_imported`)
+and `warnings`. The CMS can decide whether to allow proceeding to
+payment.
 
 ### 12.5 Endpoint: POST /wcpx/v1/export
 
