@@ -45,60 +45,25 @@ API and schema.
 
 ### TrinityCore 335 branch
 
-TrinityCore 335 (the WotLK-branch, not modern retail TC) is the ancestor
-of AzerothCore. The port is trivial — often no changes needed beyond the
-build system.
+TrinityCore 335 is the ancestor of AzerothCore. The port is largely
+mechanical: log macros, one namespace change, entry-point symbol. A
+compile-ready pre-port lives at
+[`wakingdreammodules/mod-character-portability-tc335`](https://github.com/wakingdreamwow/wakingdreammodules/tree/main/mod-character-portability-tc335)
+— clone that, drop into your TC scripts tree, run one build cycle to
+shake out anything CI didn't catch.
 
-**DB schema:** Identical to AC in nearly every field this mod touches
-(`characters`, `character_spell`, `character_talent`, `character_achievement`,
-`character_reputation`, `character_skills`).
+**Concrete patch-by-patch guide:** see [`PORTING-TC335.md`](PORTING-TC335.md).
 
-**API surface:** Same `Chat.h`, `ChatCommand.h`, `sObjectMgr`, `sConfigMgr`
-namespaces. `DatabaseEnv.h` header exists.
-
-**Build:** Uses CMake `AddCXXSourceFile`; drop-in a `CMakeLists.txt` in
-the mod folder.
-
-**Expected porting effort:** 1–2 hours, mostly copy-paste-verify.
+**Expected porting effort:** 1–2 hours if starting from the pre-port,
+2–4 hours if starting from the AC reference directly.
 
 ### cMaNGOS-wotlk
 
-Older codebase; a bit more work.
+Older codebase; a bigger delta than TC. Different `SpellEntry` shape,
+different `sConfig`, different chat-command style, homebind lives in a
+separate table.
 
-**DB schema differences worth watching:**
-
-| WCPX payload | AzerothCore column | cMaNGOS-wotlk column |
-| ------------ | ------------------ | -------------------- |
-| character.name | `characters.name` | `characters.name` |
-| character.race | `characters.race` | `characters.race` |
-| character.class | `characters.class` | `characters.class` |
-| character.level | `characters.level` | `characters.level` |
-| character.xp | `characters.xp` | `characters.xp` |
-| played total | `characters.totaltime` | `characters.totaltime` |
-| played level | `characters.leveltime` | `characters.leveltime` |
-| bind location | `characters.bindpoint_map/zone/x/y/z` | `character_homebind.map/zone/x/y/z` (separate table) |
-| titles | `characters.knownTitles` (space-separated words) | `characters.knownTitles` (same format) |
-| talents | `character_talent (guid, spell, specMask)` | `character_talent (guid, spell, current_rank, spec)` |
-| spells | `character_spell (guid, spell, specMask, disabled)` | `character_spell (guid, spell, active, disabled)` |
-| achievements | `character_achievement (guid, achievement, date)` | `character_achievement (guid, achievement, date)` |
-| reputation | `character_reputation (guid, faction, standing, flags)` | `character_reputation (guid, faction, standing, flags)` |
-| skills | `character_skills (guid, skill, value, max)` | `character_skills (guid, skill, value, max)` |
-
-Key deltas for cMaNGOS:
-- **Homebind is a separate table** (`character_homebind`), not columns on
-  `characters`. Exporter reads that; importer writes that.
-- **Talents store `current_rank` and `spec` explicitly** rather than a
-  bit-mask. Map WCPX `talents[].spec` (0 or 1) directly. WCPX
-  `current_rank` maps to the column of the same name.
-- **`character_spell` uses `active`** instead of `specMask`. Set `active=1`
-  for imports.
-
-**API surface:** cMaNGOS namespaces are different (`WorldSession`,
-`PlayerbotAI` etc.). Chat-command registration uses a different macro
-(look at existing cMaNGOS mods).
-
-**Config file loading:** cMaNGOS has its own config manager; may need
-`sConfig.GetStringDefault(...)` style calls instead of `sConfigMgr`.
+**Concrete patch-by-patch guide:** see [`PORTING-cMaNGOS.md`](PORTING-cMaNGOS.md).
 
 **Expected porting effort:** 4–8 hours.
 
