@@ -48,8 +48,8 @@ for other server operators to adopt.
 | Emulator                     | Status         | Effort to port | Notes                                              |
 | ---------------------------- | -------------- | -------------- | -------------------------------------------------- |
 | **AzerothCore** (3.3.5a)     | ✅ Reference    | -              | Live on Wakingdream. See mod-character-portability |
-| **TrinityCore 3.3.5-branch** | 🟡 Port ready | ~1-2 h         | Same DB schema as AC (AC forked from TC-335)       |
-| **cMaNGOS-wotlk**            | 🟡 Port ready | ~4-8 h         | Some DB schema deltas — see [PORTING.md](PORTING.md) |
+| **TrinityCore 3.3.5-branch** | 🟡 Preview port | ~1-2 h         | Mechanical pre-port at [`mod-character-portability-tc335`](https://github.com/wakingdreamwow/wakingdreammodules/tree/main/mod-character-portability-tc335); CI compile-checked against TC HEAD. Detail: [PORTING-TC335.md](PORTING-TC335.md) |
+| **cMaNGOS-wotlk**            | 🟡 Port ready | ~4-8 h         | Concrete patch-by-patch guide: [PORTING-cMaNGOS.md](PORTING-cMaNGOS.md); no pre-port (delta too big) |
 | **CypherCore-wotlk** (C#)    | 🟡 Rewrite    | ~8-16 h        | C#, not C++ — new impl needed, spec is stable      |
 | **AC/TC forks**              | ✅ Drop-in     | 0-1 h          | Usually just recompile. Only diff if schema modified |
 | **Cross-expansion imports**  | ✅ Auto-clamp  | -              | Cata→WotLK etc. clamps level, drops unknown spells |
