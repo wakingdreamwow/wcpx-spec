@@ -14,20 +14,22 @@ codebase.
 
 ## API delta map
 
-| Concern                    | AzerothCore                               | cMaNGOS-wotlk                               |
+All snippets below verified against cMaNGOS-wotlk mainline as of 2026-07-15.
+
+| Concern                    | AzerothCore                               | cMaNGOS-wotlk (verified)                    |
 | -------------------------- | ----------------------------------------- | ------------------------------------------- |
-| Log macros                 | `LOG_INFO("cat", "fmt {}", x)`            | `sLog.outInfo("fmt %s", str.c_str())`       |
-| Chat commands              | `Acore::ChatCommands` structured registry | old `ChatCommand[]` static arrays           |
-| Command registration       | via `CommandScript`                       | via `getCommandTable()` inheritance         |
-| Config                     | `sConfigMgr->GetOption<T>(k, def)`        | `sConfig.GetStringDefault(k, def)`          |
-| Config header              | `#include "Config.h"`                     | `#include "Config/Config.h"`                |
+| Log macros                 | `LOG_INFO("cat", "fmt {}", x)`            | `sLog.outBasic("fmt %s", str.c_str())` — no `outInfo` on cMaNGOS; use `outBasic` (info-level) or `outError` |
+| Chat commands              | `Acore::ChatCommands` structured registry | old `ChatCommand[]` static arrays via `ChatHandler::HandleXxx` methods |
+| Command registration       | via `CommandScript`                       | edit `getCommandTable()` in `src/game/Chat/Chat.cpp` |
+| Config                     | `sConfigMgr->GetOption<T>(k, def)`        | `sConfig.GetStringDefault(k, def)` / `GetIntDefault` / `GetBoolDefault` |
+| Config header              | `#include "Config.h"`                     | `#include "Config/Config.h"` (or `Config/Config.h` under `src/shared/Config/`) |
 | DB access                  | `CharacterDatabase.Query(...)`            | `CharacterDatabase.Query(...)` — same, but different field-fetch |
 | Field extraction           | `row[i].Get<uint32>()`                    | `fields[i].GetUInt32()`                     |
-| Player-name lookup         | `sCharacterCache->GetCharacterGuidByName` | `sObjectMgr.GetPlayerGUIDByName(name)`      |
-| Item template lookup       | `sObjectMgr->GetItemTemplate(id)`         | `sObjectMgr.GetItemPrototype(id)` — note "Prototype" |
-| SpellInfo                  | `SpellInfo const* si; si->Effects[i].ApplyAuraName` | `SpellEntry const* se; se->EffectApplyAuraName[i]` |
-| Homebind                   | `characters.bindpoint_map/zone/x/y/z`    | separate `character_homebind` table         |
-| Talents                    | `character_talent (guid, spell, specMask)` | `character_talent (guid, spell, current_rank, spec)` |
+| Player-name lookup         | `sCharacterCache->GetCharacterGuidByName` | `sObjectMgr.GetPlayerGuidByName(name)` (note lowercase 'g' in `Guid`) |
+| Item template lookup       | `sObjectMgr->GetItemTemplate(id)`         | `sObjectMgr::GetItemPrototype(id)` — static method, `ItemPrototype` return type |
+| SpellInfo                  | `SpellInfo const* si; si->Effects[i].ApplyAuraName` | `SpellEntry const* se; se->EffectApplyAuraName[i]` — parallel arrays |
+| Homebind                   | `characters.bindpoint_map/zone/x/y/z`    | separate `character_homebind` table (columns: `guid`, `map`, `zone`, `position_x/y/z`) |
+| Talents                    | `character_talent (guid, spell, specMask)` | `character_talent (guid, talent_id, current_rank, spec)` — **stores DBC talent id, not spell id**. Convert via `Talent.dbc` lookup |
 | Spells                     | `character_spell (guid, spell, specMask, disabled)` | `character_spell (guid, spell, active, disabled)` |
 
 ## Verbatim-portable files (no changes needed)
@@ -40,9 +42,15 @@ codebase.
 
 ### 1. Log calls
 
+cMaNGOS's `Log` class does not have an `outInfo` method. Available
+info-level methods: `outBasic`, `outString`, `outDetail`, `outDebug`,
+`outError`.
+
 ```diff
 -LOG_INFO("module", "[WCPX] exported char guid={} to {}", req.characterGuid, outPath);
-+sLog.outInfo("[WCPX] exported char guid=%u to %s", req.characterGuid, outPath.c_str());
++sLog.outBasic("[WCPX] exported char guid=%u to %s", req.characterGuid, outPath.c_str());
+-LOG_ERROR("module", "[WCPX] argon2id_hash_raw failed: {}", argon2_error_message(rc));
++sLog.outError("[WCPX] argon2id_hash_raw failed: %s", argon2_error_message(rc));
 ```
 
 There is no fmt-style templating in cMaNGOS logs — you're back to
@@ -115,25 +123,40 @@ dedicated file.
 +           /* ... */ }
 ```
 
-### 6. Talents / spells (schema shape differs)
+### 6. Talents (⚠️ semantic shape differs — not just column names)
+
+cMaNGOS's `character_talent` stores the **DBC talent id**, not the
+learned spell id. AC stores the spell id directly. This means a plain
+column-rename fails silently — you'll write valid rows that reference
+nothing.
 
 ```diff
-- // AC export: talents encoded via specMask
+- // AC export: talents encoded as (spell, specMask)
 -CharacterDatabase.Query("SELECT spell, specMask FROM character_talent WHERE guid = %u", guid)
-+ // cMaNGOS: separate current_rank + spec columns
++ // cMaNGOS: stores DBC talent_id + current_rank + spec
 +CharacterDatabase.PQuery(
-+    "SELECT spell, current_rank, spec FROM character_talent WHERE guid = %u", guid)
++    "SELECT talent_id, current_rank, spec FROM character_talent WHERE guid = %u", guid)
++// Then, to map back to a spell id for WCPX's payload, look up the row
++// in Talent.dbc: TalentEntry->RankID[current_rank] is the spell id.
++// Reverse (import): given a spell id, walk sTalentStore to find the
++// TalentEntry whose RankID[] contains it, then insert the talent_id.
+```
 
+The WCPX payload carries WotLK spell ids (SPEC §6.4). Exporter needs the
+DBC-lookup on the way out; importer needs the reverse on the way in.
+Recommend caching the spell→talent-id map on world load.
+
+### 6b. Spells (column-only difference — safe direct map)
+
+```diff
 - // AC spell insert
 -INSERT INTO character_spell (guid, spell, specMask, disabled) VALUES (?, ?, ?, ?)
 + // cMaNGOS
 +INSERT INTO character_spell (guid, spell, active, disabled) VALUES (?, ?, 1, 0)
 ```
 
-WCPX's payload carries the union: `character.talents[]` has
-`spell/rank/spec` — enough to write either shape. On cMaNGOS you drop
-the `specMask` bit-packing in favour of the explicit `current_rank` +
-`spec` columns.
+WCPX's payload `character.spells[]` maps to `character_spell (guid,
+spell, 1, disabled)`.
 
 ### 7. Item / spell templates
 
