@@ -1,0 +1,28 @@
+{
+    "name": "WCPX Character Portability",
+    "description": "Player-facing UI for exporting and importing characters via the WCPX-1.0 format. Requires mod-character-portability on the worldserver.",
+    "version": "0.1.0",
+    "date": "2026-07-15",
+    "author": {
+        "name": "Wakingdream",
+        "website": "https://github.com/wakingdreamwow/wcpx-spec"
+    },
+
+    "permissions": {
+        "view":     { "default": true,  "description": "View the WCPX character import/export pages." },
+        "export":   { "default": true,  "description": "Export a character to a .wcpx file." },
+        "import":   { "default": true,  "description": "Import a character from a .wcpx file (paid)." },
+        "admin":    { "default": false, "description": "Manage WCPX trust-list pending pubkeys." }
+    },
+
+    "roles": {
+        "user": {
+            "description": "Regular player access to WCPX",
+            "permissions": {
+                "view": true, "export": true, "import": true
+            }
+        }
+    },
+
+    "enabled": true
+}

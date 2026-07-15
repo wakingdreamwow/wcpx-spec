@@ -54,6 +54,14 @@ An export file carries:
   automatically carries all mount knowledge. Server-custom mounts (not in the
   target server's spell DB) will be silently dropped by the importer per §7.4.
 
+  **Cross-expansion note:** From Cataclysm 4.0 onwards, Blizzard moved mounts
+  out of the `character_spell` table into a dedicated Mount Journal, and from
+  Mists of Pandaria 5.0 mounts became account-shared (no per-character
+  representation at all). WCPX-1.0 targets 3.3.5a and represents mounts
+  exclusively via spells; imports from a Cata+ server whose journal-only
+  mounts have no matching spell will silently lose those entries. This gap
+  is acknowledged and tracked as a WCPX-1.1 roadmap item — see §14.
+
 ## 4. File Format
 
 A WCPX file is a **single-file binary container** with extension `.wcpx`.
@@ -602,3 +610,52 @@ of the FCMS module will be linked from this document.
   - 2026-07-14 (edits): added §12 Integration API (OPTIONAL); made talent
     `current_rank` optional per porting feedback; extended source.core
     enumeration to include CypherCore.
+  - 2026-07-15 (post-launch edits after first live roundtrip on Wakingdream):
+    - §6.8 optional `equipment` field for equipped gear (no enchants/gems).
+    - §12.5a `POST /wcpx/v1/preview` endpoint for CMS UX before payment.
+    - §3.1 cross-expansion mount clarification pointing at §14 roadmap.
+
+## 14. Roadmap (non-normative)
+
+Items considered for future minor/major versions. Nothing here is committed
+— it exists to signal known gaps so implementers can plan.
+
+### 14.1 Cross-expansion mount portability (WCPX-1.1 candidate)
+
+**Problem.** WCPX-1.0 relies on mounts being learned spells in
+`character_spell` (Vanilla → WotLK 3.3.5a). From Cataclysm 4.0.1 onwards
+mounts moved to a dedicated Mount Journal; from MoP 5.0 they became
+account-shared with no per-character spell entry. Files exported from
+those servers lose all mounts that don't have a legacy spell representation.
+
+**Proposed extension.** A new OPTIONAL payload field alongside `spells`:
+
+```json
+"mounts": [
+  { "mount_id": <int>, "mount_name": "<localized name>" }
+]
+```
+
+`mount_id` = Blizzard's Mount Journal ID (stable across expansions from Cata
+onwards). Importers map `mount_id` to a locally-known spell via a static
+Mount-Journal-to-3.3.5a-spell lookup table (community-maintained;
+initial version would be published alongside WCPX-1.1).
+
+**Compatibility.** WCPX-1.0 importers ignoring unknown top-level keys per
+§9 remain fully compliant; WCPX-1.1 importers on a 3.3.5a server can
+merge `mounts[]` with `spells[]` before applying.
+
+**Not committed to.** This depends on demand from Cata+ private-server
+operators who actually want to bridge into 3.3.5a. Until at least one
+such server is running the reference AC-mod with `mounts[]` populated,
+the extension stays in roadmap.
+
+### 14.2 Other candidates
+
+- **Account-wide achievements** (Cata+ style) — currently per-character only.
+- **Currencies / Emblems / Justice/Valor Points** — arguably economy;
+  excluded per §3 rationale but reconsidered for pure-currency imports.
+- **Tabard state / Guild reputation trace** — cosmetic and reputation
+  fields; low priority.
+- **Voidstorage** — Cata+ concept, not applicable to 3.3.5a but flagged for
+  cross-expansion completeness.

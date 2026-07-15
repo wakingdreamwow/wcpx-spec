@@ -70,7 +70,9 @@ for other server operators to adopt.
 - [`SPEC.md`](SPEC.md) — the formal WCPX-1.0 specification
 - [`PORTING.md`](PORTING.md) — porting guide for other emulators
 - [`TRUST-MODEL.md`](TRUST-MODEL.md) — threat model + trust-mode guidance
-- [`refimpl/`](refimpl/) — Python reference codec (10 unit tests, all pass)
+- [`refimpl/`](refimpl/wcpx.py) — Python reference codec (10 unit tests, all pass)
+- [`refimpl/fcms/`](refimpl/fcms/) — reference FusionCMS 9.5 integration module
+  (upload → preview → Stripe → import flow, live on Wakingdream)
 - [`LICENSE`](LICENSE) — MIT
 
 ## Adopting on your own server
